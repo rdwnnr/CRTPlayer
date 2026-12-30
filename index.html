@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#060609">
+  <title>CRT TV Player — Video Lokal &amp; YouTube</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Courier New", monospace; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 14px; background: #060609; color: #e0e0e0; }
+    .tv { width: min(1200px, 100%); height: min(850px, calc(100vh - 28px)); min-height: 400px; display: flex; flex-direction: column; gap: 10px; padding: 12px; background: linear-gradient(145deg,#1f2127,#111216); border-radius: 20px; }
+    .screen { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #020204; border-radius: 18px; box-shadow: inset 0 0 28px #000, 0 0 0 4px #0b0c0f; }
+    #picture, #yt { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #picture { display: block; }
+    #yt { display: none; border: 0; }
+    .crt { position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(transparent 0 2px,#0007 3px 4px), linear-gradient(90deg,#f004,#0f02,#00f4); box-shadow: inset 0 0 85px #000d; }
+    .osd { position: absolute; z-index: 2; top: 16px; left: 22px; right: 22px; display: flex; justify-content: space-between; gap: 10px; color: #39ff14; font-weight: bold; font-size: 13px; letter-spacing: 1px; text-shadow: 0 0 8px #39ff14; pointer-events: none; }
+    .controls { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid #2a2d36; border-radius: 12px; background: #111216f2; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .row > .stretch { flex: 1; min-width: 180px; }
+    button, .file { padding: 7px 10px; color: #d8dee9; background: #1e2028; border: 1px solid #3b404e; border-radius: 6px; font: bold 11px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; }
+    button:hover, .file:hover { color: #39ff14; border-color: #39ff14; }
+    .file { display: inline-block; color: #69f0ae; background: #1b3324; }
+    .ytbtn { color: #ff758f; background: #33181d; border-color: #802635; }
+    input[type="text"] { min-width: 0; padding: 8px 10px; color: #39ff14; background: #0d0e12; border: 1px solid #343846; border-radius: 6px; font: 12px inherit; font-family: inherit; }
+    input[type="range"] { accent-color: #39ff14; min-width: 65px; }
+    input[type="file"] { display: none; }
+    .time { min-width: 100px; color: #39ff14; font-size: 11px; text-align: center; }
+    .search { display: none; position: absolute; z-index: 4; top: 55px; left: 20px; width: min(380px,calc(100% - 40px)); max-height: 65%; overflow: auto; padding: 12px; border: 1px solid #39ff14; border-radius: 10px; background: #0a0c10f2; box-shadow: 0 12px 32px #000d; }
+    .search.open { display: block; }
+    .search-head { display: flex; justify-content: space-between; align-items: center; color: #39ff14; font-size: 12px; padding-bottom: 8px; }
+    .result { display: block; width: 100%; margin-top: 6px; text-align: left; white-space: normal; }
+    .result small { display: block; margin-top: 4px; color: #69f0ae; }
+    @media (max-width: 600px) { body { padding: 6px; } .tv { height: calc(100vh - 12px); padding: 7px; gap: 7px; } .controls { padding: 8px; } .osd { left: 12px; right: 12px; font-size: 10px; } }
+  </style>
+</head>
+<body>
+  <main class="tv" id="tv">
+    <section class="screen" id="screen" aria-label="Layar CRT">
+      <canvas id="picture"></canvas>
+      <div id="yt"></div>
+      <div class="crt" id="crt"></div>
+      <div class="osd"><span id="status">CRT-TV APP • STANDBY</span><span id="shader">CRT: ON</span></div>
+      <aside class="search" id="search"><div class="search-head"><span id="searchStatus">HASIL PENCARIAN</span><button id="closeSearch">X</button></div><div id="results"></div></aside>
+    </section>
+    <section class="controls">
+      <div class="row">
+        <input class="stretch" id="query" type="text" placeholder="Tempel link YouTube atau ketik judul video...">
+        <button class="ytbtn" id="watch">▶ TONTON / CARI YT</button>
+        <label class="file" for="file">▣ VIDEO LOKAL</label><input id="file" type="file" accept="video/*">
+      </div>
+      <div class="row">
+        <button id="play" disabled>▶ PLAY</button><button id="stop" disabled>■ STOP</button>
+        <span class="time" id="time">00:00 / 00:00</span><input class="stretch" id="seek" type="range" min="0" max="100" value="0" disabled>
+        <label>VOL <input id="volume" type="range" min="0" max="1" step=".05" value="1"></label>
+        <button id="toggleCrt">CRT: ON</button><button id="fullscreen">⛶ FULLSCREEN</button>
+      </div>
+    </section>
+  </main>
+  <video id="video" playsinline crossorigin="anonymous" hidden></video>
+  <script>
+    (() => {
+      const $ = id => document.getElementById(id);
+      const canvas = $('picture'), ctx = canvas.getContext('2d');
+      const video = $('video'), yt = $('yt');
+      let mode = 'standby', crtOn = true, objectUrl = null;
+      const fmt = n => Number.isFinite(n) ? `${String(Math.floor(n / 60)).padStart(2,'0')}:${String(Math.floor(n % 60)).padStart(2,'0')}` : '00:00';
+      function resize() { const r = canvas.getBoundingClientRect(); const d = window.devicePixelRatio || 1; canvas.width = Math.max(1, r.width*d); canvas.height = Math.max(1,r.height*d); }
+      function draw() {
+        const w = canvas.width, h = canvas.height;
+        if (mode === 'local' && video.readyState >= 2) {
+          ctx.fillStyle = '#000'; ctx.fillRect(0,0,w,h);
+          const scale = Math.min(w/video.videoWidth,h/video.videoHeight), dw=video.videoWidth*scale, dh=video.videoHeight*scale;
+          ctx.drawImage(video,(w-dw)/2,(h-dh)/2,dw,dh);
+        } else if (mode !== 'youtube') {
+          ctx.fillStyle = '#08090d'; ctx.fillRect(0,0,w,h);
+          for(let i=0;i<7;i++){ ctx.fillStyle=['#c0c0c0','#c0c000','#00c0c0','#00c000','#c000c0','#c00000','#0000c0'][i]; ctx.fillRect(w*.12+i*w*.11,h*.28,w*.11,h*.3); }
+          ctx.fillStyle='#39ff14'; ctx.textAlign='center'; ctx.font=`bold ${Math.max(12,w*.025)}px monospace`; ctx.fillText('TEMPEL LINK YT / PILIH VIDEO LOKAL',w/2,h*.72);
+        }
+        requestAnimationFrame(draw);
+      }
+      function setMode(next) {
+        mode = next; canvas.style.display = next === 'youtube' ? 'none' : 'block'; yt.style.display = next === 'youtube' ? 'block' : 'none';
+        $('play').disabled = next !== 'local'; $('stop').disabled = next === 'standby'; $('seek').disabled = next !== 'local';
+      }
+      function getId(value) {
+        const text = value.trim();
+        if (/^[\w-]{11}$/.test(text)) return text;
+        try {
+          const candidate = text.startsWith('/') ? text : (/^https?:\/\//i.test(text) ? text : `https://${text}`);
+          const url = new URL(candidate, 'https://youtube.com');
+          const id = url.searchParams.get('v') || url.pathname.match(/(?:^\/|\/)([\w-]{11})(?:\/|$)/)?.[1];
+          return id && /^[\w-]{11}$/.test(id) ? id : null;
+        } catch { return null; }
+      }
+      function playYoutube(id, title='YOUTUBE STREAM') {
+        video.pause(); setMode('youtube'); $('search').classList.remove('open');
+        $('status').textContent = `YT ▶ ${title.slice(0,26).toUpperCase()}`;
+        yt.replaceChildren();
+        const frame = document.createElement('iframe');
+        frame.src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0`;
+        frame.title = title; frame.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen'; frame.allowFullscreen = true;
+        Object.assign(frame.style,{width:'100%',height:'100%',border:'0'});
+        yt.append(frame);
+      }
+      function safeText(parent, tag, text, className) { const el=document.createElement(tag); el.textContent=text; if(className) el.className=className; parent.append(el); return el; }
+      async function search(query) {
+        $('search').classList.add('open'); $('searchStatus').textContent=`MENCARI: ${query.toUpperCase()}`; $('results').replaceChildren(safeText(document.createElement('div'),'div','Menghubungkan ke pencarian...'));
+        let items;
+        for (const base of ['https://pipedapi.adminforge.de','https://api.piped.yt']) {
+          const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
+          try { const res=await fetch(`${base}/search?q=${encodeURIComponent(query)}&filter=videos`,{signal:controller.signal}); if(res.ok){const data=await res.json(); if(Array.isArray(data.items)&&data.items.length){items=data.items;break;}} }
+          catch {} finally { clearTimeout(timer); }
+        }
+        const list=$('results'); list.replaceChildren();
+        if(!items){ $('searchStatus').textContent='PENCARIAN TIDAK TERSEDIA'; safeText(list,'p','Server pencarian sedang sibuk. Tempel tautan YouTube secara langsung untuk menonton.'); return; }
+        $('searchStatus').textContent=`HASIL (${Math.min(items.length,10)})`;
+        for(const item of items.slice(0,10)){
+          const id=getId(item.url || ''); if(!id) continue;
+          const button=document.createElement('button'); button.className='result';
+          safeText(button,'span',item.title || 'Tanpa Judul'); safeText(button,'small',item.uploaderName || 'Channel');
+          button.addEventListener('click',()=>playYoutube(id,item.title || 'YouTube Video')); list.append(button);
+        }
+      }
+      $('watch').addEventListener('click',()=>{const value=$('query').value.trim(); if(!value)return; const id=getId(value); id ? playYoutube(id,`ID: ${id}`) : search(value);});
+      $('query').addEventListener('keydown',e=>{if(e.key==='Enter')$('watch').click();});
+      $('closeSearch').addEventListener('click',()=>$('search').classList.remove('open'));
+      $('file').addEventListener('change',e=>{
+        const file=e.target.files?.[0]; if(!file || !file.type.startsWith('video/'))return;
+        if(objectUrl) URL.revokeObjectURL(objectUrl); objectUrl=URL.createObjectURL(file);
+        yt.replaceChildren(); video.src=objectUrl; video.load(); setMode('local'); $('status').textContent=`PLAY ▶ ${file.name.slice(0,22).toUpperCase()}`;
+        video.play().catch(()=>{});
+      });
+      $('play').addEventListener('click',()=>{if(mode!=='local')return; if(video.paused){video.play();$('play').textContent='Ⅱ PAUSE';$('status').textContent='PLAY ▶';}else{video.pause();$('play').textContent='▶ PLAY';$('status').textContent='PAUSE';}});
+      $('stop').addEventListener('click',()=>{video.pause(); if(mode==='local')video.currentTime=0; yt.replaceChildren(); setMode('standby'); $('seek').value=0; $('time').textContent='00:00 / 00:00'; $('play').textContent='▶ PLAY'; $('status').textContent='CRT-TV APP • STANDBY';});
+      video.addEventListener('timeupdate',()=>{if(mode!=='local'||!video.duration)return; $('seek').value=video.currentTime/video.duration*100; $('time').textContent=`${fmt(video.currentTime)} / ${fmt(video.duration)}`;});
+      $('seek').addEventListener('input',()=>{if(video.duration)video.currentTime=Number($('seek').value)/100*video.duration;});
+      $('volume').addEventListener('input',()=>video.volume=Number($('volume').value));
+      $('toggleCrt').addEventListener('click',()=>{crtOn=!crtOn; $('crt').style.display=crtOn?'':'none'; $('toggleCrt').textContent=`CRT: ${crtOn?'ON':'OFF'}`; $('shader').textContent=`CRT: ${crtOn?'ON':'OFF'}`;});
+      $('fullscreen').addEventListener('click',()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{}));
+      $('screen').addEventListener('dblclick',()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{}));
+      window.addEventListener('resize',resize); resize(); draw();
+    })();
+  </script>
+</body>
+</html>
